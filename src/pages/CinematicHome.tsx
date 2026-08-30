@@ -1,19 +1,17 @@
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import { siteConfig } from "../site.config";
 import { EnquirySection } from "../components/EnquirySection";
-import type { CinematicSiteConfig } from "../types/site-config";
+import type { CinematicSiteConfig, SiteProductItem } from "../types/site-config";
 
 // The single-page, three-section cinematic experience described in
 // docs/DEVIN_3D_WEBSITE_SPEC.md: a scroll-scrubbed photo-sequence hero, a
 // scroll-driven horizontal products/services rail, and a normal-flow
-// enquiry section. This is a working baseline built entirely from
-// siteConfig — Devin's job per build is to take this further (P1 polish:
-// chapter fades, grain, spacing) without introducing animation/3D
-// libraries or migrating frameworks (see the "Build constraints" section of
-// the spec). Only rendered by App.tsx when siteConfig.variant === "cinematic".
+// enquiry section — all driven by siteConfig alone, with no animation/3D
+// libraries and no interception of wheel/touch input. Only rendered by
+// App.tsx when siteConfig.variant === "cinematic".
 export function CinematicHome({ config }: { config: CinematicSiteConfig }) {
   useEffect(() => {
-    document.title = siteConfig.businessName;
+    document.title = `${siteConfig.businessName} — ${siteConfig.purpose}`;
   }, []);
 
   const reducedMotion = typeof window !== "undefined"
@@ -28,6 +26,23 @@ export function CinematicHome({ config }: { config: CinematicSiteConfig }) {
   );
 }
 
+/** Progress window, in normalized hero progress, each chapter crossfades over. */
+const CHAPTER_FADE = 0.05;
+
+function chapterOpacity(progress: number, from: number, to: number): number {
+  if (progress <= from - CHAPTER_FADE || progress >= to + CHAPTER_FADE) return 0;
+  if (progress < from) return (progress - (from - CHAPTER_FADE)) / CHAPTER_FADE;
+  if (progress > to) return ((to + CHAPTER_FADE) - progress) / CHAPTER_FADE;
+  return 1;
+}
+
+function trackProgress(track: HTMLElement): number {
+  const rect = track.getBoundingClientRect();
+  const scrollable = rect.height - window.innerHeight;
+  if (scrollable <= 0) return 0;
+  return Math.min(1, Math.max(0, -rect.top / scrollable));
+}
+
 function CinematicHero({ config, reducedMotion }: { config: CinematicSiteConfig; reducedMotion: boolean }) {
   const { hero } = config;
   const trackRef = useRef<HTMLDivElement>(null);
@@ -35,48 +50,46 @@ function CinematicHero({ config, reducedMotion }: { config: CinematicSiteConfig;
   const chapterRefs = useRef<Array<HTMLDivElement | null>>([]);
   const framesRef = useRef<Map<number, HTMLImageElement>>(new Map());
   const loadingRef = useRef<Set<number>>(new Set());
+  const queueRef = useRef<number[]>([]);
+  const missingRef = useRef<Set<number>>(new Set());
   const currentFrameRef = useRef<number>(hero.firstFrame);
+  // Some sequences ship fewer files than `frameCount` claims; frames that
+  // 404 shrink the usable range instead of leaving the canvas blank.
+  const lastAvailableRef = useRef<number>(hero.firstFrame + hero.frameCount - 1);
 
-  const frameUrl = (frame: number) =>
-    `${hero.directory}/${hero.filePrefix}${String(frame).padStart(hero.framePadding, "0")}.${hero.fileExtension}`;
+  useEffect(() => {
+    const lastConfiguredFrame = hero.firstFrame + hero.frameCount - 1;
 
-  const drawFrame = (frame: number) => {
-    const canvas = canvasRef.current;
-    const image = framesRef.current.get(frame);
-    if (!canvas || !image || !image.complete) return;
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, hero.maxDevicePixelRatio);
-    const width = canvas.clientWidth;
-    const height = canvas.clientHeight;
-    if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
-      canvas.width = Math.round(width * dpr);
-      canvas.height = Math.round(height * dpr);
-    }
-    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-    const narrow = width < hero.narrowViewportBreakpoint;
-    const focal = narrow ? hero.focalPoint.narrow : hero.focalPoint.wide;
-    const scale = Math.max(width / image.naturalWidth, height / image.naturalHeight);
-    const drawWidth = image.naturalWidth * scale;
-    const drawHeight = image.naturalHeight * scale;
-    const dx = (width - drawWidth) * focal.x;
-    const dy = (height - drawHeight) * focal.y;
-    ctx.clearRect(0, 0, width, height);
-    ctx.drawImage(image, dx, dy, drawWidth, drawHeight);
-  };
+    const frameUrl = (frame: number) =>
+      `${hero.directory}/${hero.filePrefix}${String(frame).padStart(hero.framePadding, "0")}.${hero.fileExtension}`;
 
-  const loadFrame = (frame: number, onLoad?: () => void) => {
-    if (framesRef.current.has(frame) || loadingRef.current.has(frame)) return;
-    if (loadingRef.current.size >= hero.loadConcurrency) return;
-    loadingRef.current.add(frame);
-    const image = new Image();
-    image.decoding = "async";
-    image.onload = () => {
-      loadingRef.current.delete(frame);
-      framesRef.current.set(frame, image);
-      // Bound the cache: evict frames far from whatever is currently on
-      // screen rather than retaining all `frameCount` decoded frames.
-      if (framesRef.current.size > hero.maxCachedFrames) {
+    const drawFrame = (frame: number) => {
+      const canvas = canvasRef.current;
+      const image = framesRef.current.get(frame);
+      if (!canvas || !image || !image.complete || !image.naturalWidth) return;
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return;
+      const dpr = Math.min(window.devicePixelRatio || 1, hero.maxDevicePixelRatio);
+      const width = canvas.clientWidth;
+      const height = canvas.clientHeight;
+      if (width === 0 || height === 0) return;
+      if (canvas.width !== Math.round(width * dpr) || canvas.height !== Math.round(height * dpr)) {
+        canvas.width = Math.round(width * dpr);
+        canvas.height = Math.round(height * dpr);
+      }
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+      // Cover-style fit around the configured focal point.
+      const narrow = width < hero.narrowViewportBreakpoint;
+      const focal = narrow ? hero.focalPoint.narrow : hero.focalPoint.wide;
+      const scale = Math.max(width / image.naturalWidth, height / image.naturalHeight);
+      const drawWidth = image.naturalWidth * scale;
+      const drawHeight = image.naturalHeight * scale;
+      ctx.clearRect(0, 0, width, height);
+      ctx.drawImage(image, (width - drawWidth) * focal.x, (height - drawHeight) * focal.y, drawWidth, drawHeight);
+    };
+
+    const evictFarFrames = () => {
+      while (framesRef.current.size > hero.maxCachedFrames) {
         const target = currentFrameRef.current;
         let farthest = -1;
         let farthestDistance = -1;
@@ -84,25 +97,58 @@ function CinematicHero({ config, reducedMotion }: { config: CinematicSiteConfig;
           const distance = Math.abs(key - target);
           if (distance > farthestDistance) { farthestDistance = distance; farthest = key; }
         }
-        if (farthest >= 0) framesRef.current.delete(farthest);
+        if (farthest < 0) return;
+        framesRef.current.delete(farthest);
       }
-      onLoad?.();
     };
-    image.onerror = () => { loadingRef.current.delete(frame); };
-    image.src = frameUrl(frame);
-  };
 
-  useEffect(() => {
-    const lastFrame = hero.firstFrame + hero.frameCount - 1;
-    loadFrame(hero.firstFrame, () => drawFrame(hero.firstFrame));
-    loadFrame(lastFrame);
-    // Spread a handful of keyframes across the sequence so scrubbing to any
-    // point shows something close by immediately while nearer frames load.
-    for (let step = 1; step < 8; step += 1) {
-      loadFrame(Math.round(hero.firstFrame + (step / 8) * (hero.frameCount - 1)));
+    let disposed = false;
+
+    const pump = () => {
+      while (!disposed && loadingRef.current.size < hero.loadConcurrency && queueRef.current.length > 0) {
+        const frame = queueRef.current.shift()!;
+        if (framesRef.current.has(frame) || loadingRef.current.has(frame) || missingRef.current.has(frame)) continue;
+        loadingRef.current.add(frame);
+        const image = new Image();
+        image.decoding = "async";
+        image.onload = () => {
+          loadingRef.current.delete(frame);
+          if (disposed) return;
+          framesRef.current.set(frame, image);
+          evictFarFrames();
+          if (currentFrameRef.current === frame || framesRef.current.size === 1) drawFrame(frame);
+          pump();
+        };
+        image.onerror = () => {
+          loadingRef.current.delete(frame);
+          missingRef.current.add(frame);
+          if (frame - 1 >= hero.firstFrame && frame - 1 < lastAvailableRef.current) {
+            lastAvailableRef.current = frame - 1;
+          }
+          if (!disposed) pump();
+        };
+        image.src = frameUrl(frame);
+      }
+    };
+
+    const request = (frame: number, priority = false) => {
+      if (frame < hero.firstFrame || frame > lastConfiguredFrame) return;
+      if (framesRef.current.has(frame) || loadingRef.current.has(frame) || missingRef.current.has(frame)) return;
+      if (queueRef.current.includes(frame)) return;
+      if (priority) queueRef.current.unshift(frame); else queueRef.current.push(frame);
+      pump();
+    };
+
+    // Seed the first frame plus a few keyframes so scrubbing anywhere shows
+    // something close by while nearer frames stream in.
+    request(hero.firstFrame, true);
+    for (let step = 1; step <= 8; step += 1) {
+      request(Math.round(hero.firstFrame + (step / 8) * (hero.frameCount - 1)));
     }
 
-    if (reducedMotion) return;
+    if (reducedMotion) {
+      return () => { disposed = true; };
+    }
 
     let ticking = false;
 
@@ -110,32 +156,36 @@ function CinematicHero({ config, reducedMotion }: { config: CinematicSiteConfig;
       ticking = false;
       const track = trackRef.current;
       if (!track) return;
-      const rect = track.getBoundingClientRect();
-      const scrollable = rect.height - window.innerHeight;
-      const progress = scrollable > 0 ? Math.min(1, Math.max(0, -rect.top / scrollable)) : 0;
+      const progress = trackProgress(track);
 
-      const lastFrame = hero.firstFrame + hero.frameCount - 1;
-      const targetFrame = Math.round(hero.firstFrame + progress * (hero.frameCount - 1));
+      const lastFrame = Math.max(hero.firstFrame, lastAvailableRef.current);
+      const span = lastFrame - hero.firstFrame;
+      const targetFrame = Math.round(hero.firstFrame + progress * span);
       currentFrameRef.current = targetFrame;
 
-      const nearestLoaded = framesRef.current.has(targetFrame)
-        ? targetFrame
-        : [...framesRef.current.keys()].sort((a, b) => Math.abs(a - targetFrame) - Math.abs(b - targetFrame))[0];
-      if (nearestLoaded !== undefined) drawFrame(nearestLoaded);
-
-      // Prioritize frames ahead of scroll direction, load a small window
-      // around the target rather than the whole sequence at once.
-      for (let offset = -2; offset <= 4; offset += 1) {
-        const frame = Math.min(lastFrame, Math.max(hero.firstFrame, targetFrame + offset));
-        loadFrame(frame, () => { if (currentFrameRef.current === frame) drawFrame(frame); });
+      if (framesRef.current.has(targetFrame)) {
+        drawFrame(targetFrame);
+      } else {
+        let nearest: number | undefined;
+        let nearestDistance = Infinity;
+        for (const key of framesRef.current.keys()) {
+          const distance = Math.abs(key - targetFrame);
+          if (distance < nearestDistance) { nearestDistance = distance; nearest = key; }
+        }
+        if (nearest !== undefined) drawFrame(nearest);
       }
 
+      request(targetFrame, true);
+      for (let offset = 1; offset <= 4; offset += 1) request(targetFrame + offset);
+      request(targetFrame - 1);
+
       chapterRefs.current.forEach((element, index) => {
-        if (!element) return;
         const chapter = hero.chapters[index];
-        const visible = progress >= chapter.from && progress <= chapter.to;
-        element.style.opacity = visible ? "1" : "0";
-        element.style.pointerEvents = visible ? "auto" : "none";
+        if (!element || !chapter) return;
+        const opacity = chapterOpacity(progress, chapter.from, chapter.to);
+        element.style.opacity = String(opacity);
+        element.style.visibility = opacity > 0.01 ? "visible" : "hidden";
+        element.setAttribute("aria-hidden", opacity > 0.01 ? "false" : "true");
       });
     };
 
@@ -144,30 +194,46 @@ function CinematicHero({ config, reducedMotion }: { config: CinematicSiteConfig;
       ticking = true;
       requestAnimationFrame(update);
     };
-    const onResize = () => { drawFrame(currentFrameRef.current); };
+    const onResize = () => {
+      requestAnimationFrame(() => drawFrame(currentFrameRef.current));
+      onScroll();
+    };
 
     window.addEventListener("scroll", onScroll, { passive: true });
     window.addEventListener("resize", onResize);
     update();
+
     return () => {
+      disposed = true;
+      queueRef.current = [];
       window.removeEventListener("scroll", onScroll);
       window.removeEventListener("resize", onResize);
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [reducedMotion]);
+  }, [hero, reducedMotion]);
+
+  const chapterCopy = (chapter: CinematicSiteConfig["hero"]["chapters"][number], index: number) => (
+    <>
+      <p className="eyebrow">{chapter.eyebrow}</p>
+      {index === 0 ? <h1>{chapter.heading}</h1> : <h2 className="hero-chapter__heading">{chapter.heading}</h2>}
+      <p className="muted">{chapter.body}</p>
+      {(chapter.primaryCta || chapter.secondaryCta) && (
+        <p className="hero-chapter__actions">
+          {chapter.primaryCta && <a className="btn" href={chapter.primaryCta.href}>{chapter.primaryCta.label}</a>}
+          {chapter.secondaryCta && <a className="btn btn-secondary" href={chapter.secondaryCta.href}>{chapter.secondaryCta.label}</a>}
+        </p>
+      )}
+    </>
+  );
 
   if (reducedMotion) {
+    // Static poster plus every chapter's copy, in normal flow.
     return (
-      <section className="hero-static">
+      <section className="hero-static" aria-label={`${config.businessName} introduction`}>
         <img className="hero-static__poster" src={hero.poster} alt="" />
         <div className="hero-static__chapters">
-          {hero.chapters.map((chapter) => (
+          {hero.chapters.map((chapter, index) => (
             <div key={chapter.id} className="hero-chapter" data-align={chapter.align}>
-              <p className="eyebrow">{chapter.eyebrow}</p>
-              <h1>{chapter.heading}</h1>
-              <p className="muted">{chapter.body}</p>
-              {chapter.primaryCta && <a className="btn" href={chapter.primaryCta.href}>{chapter.primaryCta.label}</a>}
-              {chapter.secondaryCta && <a className="btn btn-secondary" href={chapter.secondaryCta.href}>{chapter.secondaryCta.label}</a>}
+              {chapterCopy(chapter, index)}
             </div>
           ))}
         </div>
@@ -176,22 +242,24 @@ function CinematicHero({ config, reducedMotion }: { config: CinematicSiteConfig;
   }
 
   return (
-    <section ref={trackRef} className="hero-track" style={{ height: `${hero.scrollHeightVh}vh` }}>
+    <section
+      ref={trackRef}
+      className="hero-track"
+      style={{ height: `${hero.scrollHeightVh}vh` }}
+      aria-label={`${config.businessName} introduction`}
+    >
       <div className="hero-sticky">
         <canvas ref={canvasRef} className="hero-canvas" aria-hidden="true" />
+        <div className="hero-scrim" aria-hidden="true" />
         {hero.chapters.map((chapter, index) => (
           <div
             key={chapter.id}
             ref={(element) => { chapterRefs.current[index] = element; }}
-            className="hero-chapter"
+            className="hero-chapter hero-chapter--pinned"
             data-align={chapter.align}
-            style={{ opacity: index === 0 ? 1 : 0 }}
+            style={{ opacity: index === 0 ? 1 : 0, visibility: index === 0 ? "visible" : "hidden" }}
           >
-            <p className="eyebrow">{chapter.eyebrow}</p>
-            <h1>{chapter.heading}</h1>
-            <p className="muted">{chapter.body}</p>
-            {chapter.primaryCta && <a className="btn" href={chapter.primaryCta.href}>{chapter.primaryCta.label}</a>}
-            {chapter.secondaryCta && <a className="btn btn-secondary" href={chapter.secondaryCta.href}>{chapter.secondaryCta.label}</a>}
+            {chapterCopy(chapter, index)}
             {chapter.showScrollCue && <p className="hero-scroll-cue" aria-hidden="true">Scroll to discover</p>}
           </div>
         ))}
@@ -200,66 +268,107 @@ function CinematicHero({ config, reducedMotion }: { config: CinematicSiteConfig;
   );
 }
 
+/** "1:1" (or "1 / 1") -> a CSS aspect-ratio value; square by default. */
+function cssAspectRatio(ratio: string | undefined): string {
+  const parts = (ratio ?? "1:1").split(/[:/]/).map((part) => Number(part.trim()));
+  if (parts.length !== 2 || parts.some((part) => !Number.isFinite(part) || part <= 0)) return "1 / 1";
+  return `${parts[0]} / ${parts[1]}`;
+}
+
+/**
+ * Product images are resolved strictly inside the configured products
+ * directory: a filename with a path separator or ".." is rejected rather
+ * than escaping the collection.
+ */
+function productImageSrc(directory: string, item: SiteProductItem): string | null {
+  const filename = item.image.trim();
+  if (!filename || filename.includes("/") || filename.includes("\\") || filename.includes("..")) return null;
+  return `${directory}/${filename}`;
+}
+
 function ProductsRail({ config, reducedMotion }: { config: CinematicSiteConfig; reducedMotion: boolean }) {
   const { productsSection, assets } = config;
   const trackRef = useRef<HTMLDivElement>(null);
   const railRef = useRef<HTMLDivElement>(null);
+  const aspectRatio = useMemo(() => cssAspectRatio(productsSection.imageAspectRatio), [productsSection.imageAspectRatio]);
 
   useEffect(() => {
     if (reducedMotion) return;
     let ticking = false;
+
     const update = () => {
       ticking = false;
       const track = trackRef.current;
       const rail = railRef.current;
       if (!track || !rail) return;
-      const rect = track.getBoundingClientRect();
-      const scrollable = rect.height - window.innerHeight;
-      const progress = scrollable > 0 ? Math.min(1, Math.max(0, -rect.top / scrollable)) : 0;
-      const travel = Math.max(0, rail.scrollWidth - rail.clientWidth);
-      rail.style.transform = `translateX(-${progress * travel}px)`;
+      const progress = trackProgress(track);
+      // Measured travel: the rail's own overflow past the viewport, never a
+      // hardcoded pixel distance.
+      const travel = Math.max(0, rail.scrollWidth - window.innerWidth);
+      rail.style.transform = `translate3d(${-progress * travel}px, 0, 0)`;
     };
-    const onScroll = () => { if (!ticking) { ticking = true; requestAnimationFrame(update); } };
+
+    const onScroll = () => {
+      if (ticking) return;
+      ticking = true;
+      requestAnimationFrame(update);
+    };
+
     window.addEventListener("scroll", onScroll, { passive: true });
     window.addEventListener("resize", onScroll);
     update();
+
     return () => {
       window.removeEventListener("scroll", onScroll);
       window.removeEventListener("resize", onScroll);
     };
-  }, [reducedMotion]);
+  }, [reducedMotion, productsSection.items.length]);
 
-  const panels = (
-    <>
-      <div className="products-panel products-panel--intro">
-        <p className="eyebrow">{productsSection.eyebrow}</p>
-        <h2>{productsSection.heading}</h2>
-        <p className="muted">{productsSection.body}</p>
-      </div>
-      {productsSection.items.map((item) => (
-        <div className="products-panel" key={item.image}>
-          <img src={`${assets.productsDirectory}/${item.image}`} alt={item.alt ?? item.name} loading="lazy" />
-          <p className="eyebrow">{item.category}</p>
-          <h3>{item.name}</h3>
-          <p className="muted">{item.description}</p>
-        </div>
-      ))}
-    </>
+  const intro = (
+    <div className="products-panel products-panel--intro">
+      <p className="eyebrow">{productsSection.eyebrow}</p>
+      <h2>{productsSection.heading}</h2>
+      <p className="muted">{productsSection.body}</p>
+    </div>
   );
+
+  const cards = productsSection.items.map((item) => {
+    const src = productImageSrc(assets.productsDirectory, item);
+    return (
+      <article className="products-panel products-card" key={`${item.category}-${item.name}`}>
+        {src && (
+          <div className="products-card__media" style={{ aspectRatio }}>
+            <img src={src} alt={item.alt ?? item.name} loading="lazy" decoding="async" />
+          </div>
+        )}
+        <p className="eyebrow">{item.category}</p>
+        <h3>{item.name}</h3>
+        <p className="muted">{item.description}</p>
+      </article>
+    );
+  });
 
   if (reducedMotion) {
     return (
       <section id={productsSection.id} className="products-list">
-        {panels}
+        {intro}
+        {cards}
       </section>
     );
   }
 
   return (
-    <section id={productsSection.id} ref={trackRef} className="rail-track" style={{ height: `${productsSection.scrollHeightVh}vh` }}>
+    <section
+      id={productsSection.id}
+      ref={trackRef}
+      className="rail-track"
+      style={{ height: `${productsSection.scrollHeightVh}vh` }}
+      aria-label={productsSection.heading}
+    >
       <div className="rail-sticky">
         <div ref={railRef} className="products-rail">
-          {panels}
+          {intro}
+          {cards}
         </div>
       </div>
     </section>

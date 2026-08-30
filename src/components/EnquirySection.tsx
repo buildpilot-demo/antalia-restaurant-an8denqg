@@ -1,6 +1,13 @@
-import { useEffect, useRef } from "react";
+import { useCallback, useEffect, useRef } from "react";
+import { makeFunctionReference } from "convex/server";
 import { siteConfig } from "../site.config";
+import { getConvexHttpClient, siteId } from "../lib/convex";
 import { EnquiryForm } from "./EnquiryForm";
+
+// The shared backend's contact-form mutation (convex/README.md) is deployed
+// outside this repo, so it is referenced by function path rather than through
+// generated api types.
+const submitInquiry = makeFunctionReference<"mutation">("siteSubmissions:submitInquiry");
 
 // Shared across both the cinematic and plain site variants (see
 // src/types/site-config.ts) — enquirySection, businessName, and contact all
@@ -8,6 +15,19 @@ import { EnquiryForm } from "./EnquiryForm";
 export function EnquirySection() {
   const { enquirySection, businessName, contact } = siteConfig;
   const sectionRef = useRef<HTMLDivElement>(null);
+
+  const handleSubmit = useCallback(
+    async (values: { name: string; email: string; phone: string; enquiryType: string; message: string }) => {
+      const client = getConvexHttpClient();
+      if (!client || !siteId) throw new Error(enquirySection.disconnectedMessage);
+      try {
+        await client.mutation(submitInquiry, { siteId, ...values });
+      } catch {
+        throw new Error(enquirySection.disconnectedMessage);
+      }
+    },
+    [enquirySection.disconnectedMessage],
+  );
 
   useEffect(() => {
     const element = sectionRef.current;
@@ -34,7 +54,7 @@ export function EnquirySection() {
           {contact.hours && <p className="muted">{contact.hours}</p>}
         </div>
         <div className="enquiry-form">
-          <EnquiryForm />
+          <EnquiryForm onSubmit={handleSubmit} />
         </div>
       </div>
       <footer className="site-footer">

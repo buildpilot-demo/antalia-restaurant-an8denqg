@@ -322,14 +322,28 @@ h1 {
   display: block;
 }
 
+/* Darkens the frame behind the chapter copy so text keeps AA contrast
+   against any frame in the sequence. */
+.hero-scrim {
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(to top, color-mix(in srgb, var(--color-background) 88%, transparent) 0%, color-mix(in srgb, var(--color-background) 45%, transparent) 45%, transparent 75%),
+    linear-gradient(to bottom, color-mix(in srgb, var(--color-background) 60%, transparent), transparent 35%);
+  pointer-events: none;
+}
+
 .hero-chapter {
+  max-width: 42rem;
+  color: var(--color-text);
+}
+
+.hero-chapter--pinned {
   position: absolute;
   inset-inline: 0;
-  bottom: 12%;
-  max-width: 640px;
-  padding-inline: var(--space-6);
-  transition: opacity 400ms ease;
-  color: var(--color-text);
+  bottom: clamp(var(--space-8), 12vh, 8rem);
+  padding-inline: max(var(--space-6), calc((100vw - var(--container-width)) / 2));
+  transition: opacity 500ms ease;
 }
 
 .hero-chapter[data-align="left"] {
@@ -341,9 +355,45 @@ h1 {
   text-align: right;
 }
 
+.hero-chapter h1,
+.hero-chapter__heading {
+  margin: 0 0 var(--space-4);
+  font-size: clamp(2rem, 5.2vw, 3.5rem);
+  line-height: 1.08;
+  letter-spacing: -0.01em;
+  text-wrap: balance;
+}
+
+.hero-chapter .muted {
+  margin: 0;
+  font-size: clamp(1rem, 1.4vw, 1.125rem);
+  max-width: 34rem;
+}
+
+.hero-chapter[data-align="right"] .muted {
+  margin-inline-start: auto;
+}
+
+.hero-chapter__actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  margin: 0;
+}
+
+.hero-chapter[data-align="right"] .hero-chapter__actions {
+  justify-content: flex-end;
+}
+
+.hero-chapter__actions .btn {
+  margin-right: 0;
+}
+
 .hero-scroll-cue {
-  margin-top: var(--space-4);
+  margin-top: var(--space-6);
   font-size: 0.8rem;
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
   color: var(--color-muted);
 }
 
@@ -353,7 +403,7 @@ h1 {
 
 .hero-static__poster {
   width: 100%;
-  height: 60vh;
+  height: min(60vh, 32rem);
   object-fit: cover;
   display: block;
 }
@@ -367,9 +417,9 @@ h1 {
   margin-inline: auto;
 }
 
-.hero-static .hero-chapter {
-  position: static;
-  max-width: none;
+.hero-static .hero-chapter[data-align="right"] {
+  margin-inline: 0;
+  text-align: start;
 }
 
 /* --- Section 2: horizontal products/services rail ------------------------ */
@@ -389,38 +439,63 @@ h1 {
 
 .products-rail {
   display: flex;
+  align-items: flex-start;
   gap: var(--space-8);
   will-change: transform;
-  padding-inline: var(--space-6);
+  padding-inline: max(var(--space-6), calc((100vw - var(--container-width)) / 2));
 }
 
 .products-panel {
   flex: 0 0 auto;
-  width: min(60vw, 480px);
+  width: min(70vw, 22rem);
 }
 
 .products-panel--intro {
-  width: min(50vw, 400px);
+  width: min(80vw, 26rem);
   display: flex;
   flex-direction: column;
   justify-content: center;
 }
 
-.products-panel img {
+.products-panel--intro h2 {
+  margin: 0 0 var(--space-4);
+  font-size: clamp(1.75rem, 3.4vw, 2.5rem);
+  line-height: 1.12;
+  text-wrap: balance;
+}
+
+.products-card h3 {
+  margin: 0 0 var(--space-2);
+  font-size: 1.25rem;
+}
+
+.products-card .muted {
+  margin: 0;
+  font-size: 0.95rem;
+}
+
+/* Fixed square (config-driven) media box, so every product photo reads as
+   the same card regardless of its native dimensions. */
+.products-card__media {
   width: 100%;
-  aspect-ratio: 4 / 5;
-  object-fit: cover;
+  overflow: hidden;
   border-radius: var(--radius-lg);
+  border: 1px solid var(--color-border);
+  background: var(--color-surface);
   margin-bottom: var(--space-4);
 }
 
-@media (max-width: 768px) {
-  .products-panel {
-    width: 85vw;
-  }
+.products-card__media img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
 
+@media (max-width: 768px) {
+  .products-panel,
   .products-panel--intro {
-    width: 85vw;
+    width: 78vw;
   }
 }
 
@@ -428,13 +503,14 @@ h1 {
   display: flex;
   flex-direction: column;
   gap: var(--space-8);
-  padding: var(--space-8) var(--space-6);
+  padding: var(--space-12) var(--space-6);
   max-width: var(--container-width);
   margin-inline: auto;
 }
 
 .products-list .products-panel {
   width: 100%;
+  max-width: 32rem;
 }
 
 /* --- Plain variant (no matching asset collection): text-only hero + highlights */
@@ -477,6 +553,7 @@ h1 {
 
 .enquiry-section {
   padding-block-start: var(--space-12);
+  background: linear-gradient(to bottom, color-mix(in srgb, var(--color-surface) 60%, var(--color-background)), var(--color-background));
   opacity: 0;
   transform: translateY(24px);
   transition: opacity 500ms ease, transform 500ms ease;
@@ -485,6 +562,20 @@ h1 {
 .enquiry-section.is-visible {
   opacity: 1;
   transform: translateY(0);
+}
+
+.enquiry-intro h2 {
+  margin: 0 0 var(--space-4);
+  font-size: clamp(1.75rem, 3.4vw, 2.5rem);
+  line-height: 1.12;
+  text-wrap: balance;
+}
+
+.enquiry-form {
+  padding: var(--space-8);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-lg);
+  background: color-mix(in srgb, var(--color-surface) 70%, transparent);
 }
 
 .enquiry-grid {
@@ -513,6 +604,11 @@ h1 {
   .enquiry-section {
     opacity: 1;
     transform: none;
+    transition: none;
+  }
+
+  .hero-chapter--pinned,
+  .products-rail {
     transition: none;
   }
 }
